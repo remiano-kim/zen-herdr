@@ -272,7 +272,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && self.zen_shows_terminal_surface()
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
                                 &mut outcome,
@@ -305,7 +308,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && self.zen_shows_terminal_surface()
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
                                 &mut outcome,
@@ -674,6 +680,9 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = ClientShellMode::Prefix;
                     outcome.repaint = true;
+                    return None;
+                }
+                if self.handle_zen_stage_key(key, outcome) {
                     return None;
                 }
                 self.focused_pane_id().map(ClientInputTarget::Pane)

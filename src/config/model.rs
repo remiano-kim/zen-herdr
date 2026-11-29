@@ -114,6 +114,7 @@ pub enum StatusIndicatorStyle {
     #[default]
     Dots,
     Symbols,
+    Pills,
 }
 
 impl StatusIndicatorStyle {
@@ -121,6 +122,7 @@ impl StatusIndicatorStyle {
         match self {
             Self::Dots => "dots",
             Self::Symbols => "symbols",
+            Self::Pills => "pills",
         }
     }
 }
@@ -455,6 +457,14 @@ pub struct KeysConfig {
     pub resize_pane_right: BindingConfig,
     /// Toggle sidebar collapse. Default: "prefix+b"
     pub toggle_sidebar: BindingConfig,
+    /// Toggle Zen mode. Default: ["prefix+shift+z", "alt+z"]
+    pub toggle_zen: BindingConfig,
+    /// Acknowledge current Zen card and advance to next. Default: ["prefix+enter", "alt+enter"]
+    pub zen_ack_next: BindingConfig,
+    /// Skip/defer current Zen card to back of queue. Default: ["prefix+]", "alt+n"]
+    pub zen_skip: BindingConfig,
+    /// Toggle Zen Inbox and Dispatch tabs. Default: ["prefix+d", "alt+d"]
+    pub zen_toggle_dispatch: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
     pub indexed: IndexedKeysConfig,
     /// Prefix-mode custom command bindings.
@@ -592,6 +602,14 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_sidebar: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_zen: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zen_ack_next: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zen_skip: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zen_toggle_dispatch: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
     #[serde(skip_serializing)]
     command: Option<Vec<CommandKeybindConfig>>,
@@ -703,6 +721,10 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(resize_pane_up);
         apply_field!(resize_pane_right);
         apply_field!(toggle_sidebar);
+        apply_field!(toggle_zen);
+        apply_field!(zen_ack_next);
+        apply_field!(zen_skip);
+        apply_field!(zen_toggle_dispatch);
         apply_field!(indexed);
         apply_field!(command);
 
@@ -729,8 +751,8 @@ impl KeysConfig {
             ($field:ident, $target:expr) => {
                 if self.user_fields.contains(stringify!($field)) {
                     profile.$field = Some(self.$field.clone());
-                } else if binding_config_is_effective(&self.$field, &$target) {
-                    profile.$field = Some(self.$field.clone());
+                } else if let Some(effective) = effective_action_config(&self.$field, &$target) {
+                    profile.$field = Some(effective);
                 } else if binding_config_has_values(&self.$field) {
                     profile.$field = Some(BindingConfig::empty());
                 }
@@ -808,6 +830,10 @@ impl KeysConfig {
         copy_effective_action_field!(resize_pane_up, keybinds.resize_pane_up);
         copy_effective_action_field!(resize_pane_right, keybinds.resize_pane_right);
         copy_effective_action_field!(toggle_sidebar, keybinds.toggle_sidebar);
+        copy_effective_action_field!(toggle_zen, keybinds.toggle_zen);
+        copy_effective_action_field!(zen_ack_next, keybinds.zen_ack_next);
+        copy_effective_action_field!(zen_skip, keybinds.zen_skip);
+        copy_effective_action_field!(zen_toggle_dispatch, keybinds.zen_toggle_dispatch);
         copy_user_field!(indexed);
 
         profile
@@ -818,8 +844,25 @@ fn binding_config_has_values(config: &BindingConfig) -> bool {
     config.has_values()
 }
 
-fn binding_config_is_effective(config: &BindingConfig, keybinds: &ActionKeybinds) -> bool {
-    !binding_config_has_values(config) || !keybinds.bindings.is_empty()
+fn effective_action_config(
+    config: &BindingConfig,
+    keybinds: &ActionKeybinds,
+) -> Option<BindingConfig> {
+    if !binding_config_has_values(config) {
+        return Some(config.clone());
+    }
+    if keybinds.bindings.is_empty() {
+        return None;
+    }
+    let labels = keybinds.labels();
+    match config {
+        BindingConfig::One(_) if labels.len() == 1 => Some(config.clone()),
+        BindingConfig::Many(values) if values.len() == labels.len() => Some(config.clone()),
+        _ if labels.len() == 1 => Some(BindingConfig::One(
+            labels.into_iter().next().unwrap_or_default(),
+        )),
+        _ => Some(BindingConfig::Many(labels)),
+    }
 }
 
 fn effective_indexed_config(
@@ -1180,6 +1223,15 @@ impl Default for KeysConfig {
             resize_pane_up: BindingConfig::empty(),
             resize_pane_right: BindingConfig::empty(),
             toggle_sidebar: BindingConfig::one("prefix+b"),
+            toggle_zen: BindingConfig::Many(vec!["prefix+shift+z".into(), "alt+z".into()]),
+            zen_ack_next: BindingConfig::Many(vec![
+                "prefix+enter".into(),
+                "alt+a".into(),
+                "alt+c".into(),
+                "alt+enter".into(),
+            ]),
+            zen_skip: BindingConfig::Many(vec!["prefix+]".into(), "alt+n".into()]),
+            zen_toggle_dispatch: BindingConfig::Many(vec!["prefix+d".into(), "alt+d".into()]),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
             user_fields: BTreeSet::new(),

@@ -24,7 +24,7 @@ pub(crate) fn render_tab_bar(
     let desired_widths = tabs
         .iter()
         .map(|tab| {
-            let label = tab_label(tab);
+            let label = tab_display_label(tab, config.status_indicators);
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
@@ -92,7 +92,7 @@ pub(crate) fn render_tab_bar(
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
-        let name = tab_label(tab);
+        let name = tab_display_label(tab, config.status_indicators);
         let desired = desired_widths[index];
         let remaining = tab_right.saturating_sub(x);
         let width = desired.min(remaining);
@@ -100,15 +100,24 @@ pub(crate) fn render_tab_bar(
             break;
         }
         let rect = Rect::new(x, area.y, width, 1);
+        let has_attention = matches!(
+            tab.agent_status,
+            crate::api::schema::AgentStatus::Blocked | crate::api::schema::AgentStatus::Done
+        );
         let style = if tab.focused {
             let base = Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent);
-            if tab.custom_label {
+            if tab.custom_label || has_attention {
                 base.add_modifier(Modifier::BOLD)
             } else {
                 base
             }
+        } else if has_attention {
+            Style::default()
+                .fg(palette.text)
+                .bg(palette.surface0)
+                .add_modifier(Modifier::BOLD)
         } else if tab.custom_label {
             Style::default().fg(palette.overlay1).bg(palette.surface0)
         } else {
@@ -123,6 +132,21 @@ pub(crate) fn render_tab_bar(
             right_padding = padding.saturating_sub(left) as usize,
         );
         put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        if !tab.focused {
+            if let Some(icon) = tab_status_icon(tab.agent_status, config.status_indicators) {
+                let icon_x = rect.x.saturating_add(left);
+                let icon_w = display_width(icon).min(rect.right().saturating_sub(icon_x));
+                if icon_w > 0 {
+                    let mut icon_style = Style::default()
+                        .fg(status_color(tab.agent_status, palette))
+                        .bg(palette.surface0);
+                    if has_attention {
+                        icon_style = icon_style.add_modifier(Modifier::BOLD);
+                    }
+                    put_text(buffer, icon_x, rect.y, icon_w, icon, icon_style);
+                }
+            }
+        }
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
@@ -220,10 +244,48 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    render_tab_bar_status(buffer, area, snapshot, palette);
+    render_tab_bar_status(buffer, area, snapshot, config.mouse_capture, palette, hits);
 }
 
-pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
+fn tab_bar_agent_summary_counts(snapshot: &ClientShellSnapshot) -> (usize, usize, usize) {
+    use crate::api::schema::AgentStatus;
+    let mut blocked = 0;
+    let mut done = 0;
+    let mut working = 0;
+    for agent in &snapshot.agents {
+        match agent.agent_status {
+            AgentStatus::Blocked => blocked += 1,
+            AgentStatus::Done => done += 1,
+            AgentStatus::Working => working += 1,
+            AgentStatus::Idle | AgentStatus::Unknown => {}
+        }
+    }
+    (blocked, done, working)
+}
+
+fn tab_bar_agent_summary_width(snapshot: &ClientShellSnapshot) -> u16 {
+    let (blocked, done, working) = tab_bar_agent_summary_counts(snapshot);
+    let mut parts = Vec::<String>::new();
+    if blocked > 0 {
+        parts.push(format!(" × {blocked} blocked "));
+    }
+    if done > 0 {
+        parts.push(format!(" ✓ {done} done "));
+    }
+    if working > 0 {
+        parts.push(format!(" ◐ {working} working "));
+    }
+    if parts.is_empty() {
+        return 0;
+    }
+    let content = parts
+        .iter()
+        .fold(0u16, |acc, part| acc.saturating_add(display_width(part)));
+    let gaps = (parts.len().saturating_sub(1)).min(u16::MAX as usize) as u16;
+    content.saturating_add(gaps)
+}
+
+fn tab_bar_custom_right_width(snapshot: &ClientShellSnapshot) -> u16 {
     let content = snapshot.tab_bar_right.iter().fold(0u16, |width, segment| {
         width.saturating_add(display_width(&segment.text))
     });
@@ -232,6 +294,14 @@ pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
         display_width(&snapshot.tab_bar_right_separator)
             .saturating_mul(separators.min(u16::MAX as usize) as u16),
     )
+}
+
+pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
+    let summary = tab_bar_agent_summary_width(snapshot);
+    let custom = tab_bar_custom_right_width(snapshot);
+    summary
+        .saturating_add(custom)
+        .saturating_add(u16::from(summary > 0 && custom > 0))
 }
 
 fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rect> {
@@ -258,13 +328,79 @@ fn render_tab_bar_status(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
+    mouse_capture: bool,
     palette: &Palette,
+    hits: &mut ShellHitMap,
 ) {
     let Some(status) = tab_bar_status_area(snapshot, area) else {
         return;
     };
-    let separator_width = display_width(&snapshot.tab_bar_right_separator);
     let mut x = status.x;
+    let (blocked, done, working) = tab_bar_agent_summary_counts(snapshot);
+    let mut summary_parts = Vec::<(String, Style)>::new();
+    if blocked > 0 {
+        summary_parts.push((
+            format!(" × {blocked} blocked "),
+            Style::default()
+                .fg(palette.fill_foreground())
+                .bg(palette.red)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if done > 0 {
+        summary_parts.push((
+            format!(" ✓ {done} done "),
+            Style::default()
+                .fg(palette.fill_foreground())
+                .bg(palette.teal)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if working > 0 {
+        summary_parts.push((
+            format!(" ◐ {working} working "),
+            Style::default()
+                .fg(palette.yellow)
+                .bg(palette.surface0)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !summary_parts.is_empty() {
+        let capsule_start = x;
+        for (idx, (text, style)) in summary_parts.iter().enumerate() {
+            if idx > 0 {
+                put_text(
+                    buffer,
+                    x,
+                    area.y,
+                    1,
+                    " ",
+                    Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+                );
+                x = x.saturating_add(1);
+            }
+            let width = display_width(text);
+            put_text(buffer, x, area.y, width, text, *style);
+            x = x.saturating_add(width);
+        }
+        if mouse_capture {
+            hits.zen_status_capsule =
+                Rect::new(capsule_start, area.y, x.saturating_sub(capsule_start), 1);
+        }
+        if !snapshot.tab_bar_right.is_empty() {
+            put_text(
+                buffer,
+                x,
+                area.y,
+                1,
+                " ",
+                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+            );
+            x = x.saturating_add(1);
+        }
+    }
+
+    let separator_width = display_width(&snapshot.tab_bar_right_separator);
     for (index, segment) in snapshot.tab_bar_right.iter().enumerate() {
         if index > 0 && separator_width > 0 {
             put_text(
@@ -369,6 +505,31 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
         start -= 1;
     }
     start
+}
+
+fn tab_status_icon(
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+) -> Option<&'static str> {
+    use crate::api::schema::AgentStatus;
+    match status {
+        AgentStatus::Blocked | AgentStatus::Done | AgentStatus::Working => {
+            Some(status_icon(status, indicators))
+        }
+        AgentStatus::Idle | AgentStatus::Unknown => None,
+    }
+}
+
+fn tab_display_label(
+    tab: &ClientShellTab,
+    indicators: crate::config::StatusIndicatorStyle,
+) -> String {
+    let base = tab_label(tab);
+    if let Some(icon) = tab_status_icon(tab.agent_status, indicators) {
+        format!("{icon} {base}")
+    } else {
+        base
+    }
 }
 
 fn tab_label(tab: &ClientShellTab) -> String {

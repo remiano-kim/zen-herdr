@@ -287,7 +287,7 @@ pub(super) fn agent_row(
     let state_text = labels
         .get(status_text(agent.agent_status))
         .map(String::as_str)
-        .unwrap_or_else(|| sidebar_status_text(agent.agent_status));
+        .unwrap_or_else(|| sidebar_status_text_for(agent.agent_status, config.status_indicators));
     let canonical_agent = agent
         .agent
         .as_deref()
@@ -339,11 +339,11 @@ pub(super) fn render_agent_row(
             .fg(palette.subtext0)
             .add_modifier(Modifier::BOLD)
     };
-    let status_style = Style::default().fg(status_color(row.status, palette));
+    let status_style = status_text_style(row.status, config.status_indicators, palette);
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
         status_icon(row.status, config.status_indicators),
-        Style::default().fg(status_color(row.status, palette)),
+        status_icon_style(row.status, config.status_indicators, palette),
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {
@@ -392,5 +392,23 @@ fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str 
         AgentStatus::Done => "done",
         AgentStatus::Working => "working",
         AgentStatus::Idle | AgentStatus::Unknown => "idle",
+    }
+}
+
+fn sidebar_status_text_for(
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+) -> &'static str {
+    use crate::api::schema::AgentStatus;
+    use crate::config::StatusIndicatorStyle;
+    if indicators == StatusIndicatorStyle::Pills {
+        match status {
+            AgentStatus::Blocked => " BLOCKED ",
+            AgentStatus::Done => " DONE ",
+            AgentStatus::Working => "working",
+            AgentStatus::Idle | AgentStatus::Unknown => "idle",
+        }
+    } else {
+        sidebar_status_text(status)
     }
 }

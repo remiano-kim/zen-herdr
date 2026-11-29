@@ -107,6 +107,16 @@ pub(super) struct ShellHitMap {
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
+    pub(super) zen_status_capsule: Rect,
+    pub(super) zen_inbox_tab: Rect,
+    pub(super) zen_dispatch_tab: Rect,
+    pub(super) zen_ack_button: Rect,
+    pub(super) zen_skip_button: Rect,
+    pub(super) zen_unpeek_button: Rect,
+    pub(super) zen_exit_button: Rect,
+    pub(super) zen_new_worktree_button: Rect,
+    pub(super) zen_all_clear_rows: Vec<(Rect, super::zen::ZenTarget)>,
+    pub(super) zen_dispatch_rows: Vec<(Rect, super::zen::ZenTarget)>,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
     pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,
@@ -960,6 +970,7 @@ pub(crate) struct ClientShellState {
     pub(super) endpoint_error: Option<String>,
     pub(super) endpoint_error_deadline: Option<std::time::Instant>,
     pub(super) dismissed_product_announcement: Option<(String, String)>,
+    pub(super) zen: super::zen::ClientZenState,
 }
 
 pub(super) fn product_announcement_state(
@@ -1128,6 +1139,7 @@ impl ClientShellState {
             endpoint_error: None,
             endpoint_error_deadline: None,
             dismissed_product_announcement: None,
+            zen: Default::default(),
         }
     }
 
@@ -1151,8 +1163,10 @@ impl ClientShellState {
     }
 
     pub(super) fn mobile_layout_active(&self) -> bool {
-        self.last_composed_size
-            .is_some_and(|(cols, rows)| !self.layout(cols, rows).mobile_header.is_empty())
+        !self.zen.active
+            && self
+                .last_composed_size
+                .is_some_and(|(cols, rows)| !self.layout(cols, rows).mobile_header.is_empty())
     }
 
     pub(super) fn collapsed_groups_for_endpoint(
@@ -1220,6 +1234,15 @@ impl ClientShellState {
     }
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
+        if self.zen.active {
+            let header_height = rows.min(super::zen::ZEN_HEADER_ROWS);
+            return ClientShellLayout {
+                sidebar: Rect::default(),
+                tab_bar: Rect::default(),
+                mobile_header: Rect::new(0, 0, cols, header_height),
+                pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+            };
+        }
         self.config.layout(
             cols,
             rows,

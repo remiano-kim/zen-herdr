@@ -11,6 +11,10 @@ impl ClientShellState {
                 outcome.detach = true;
             }
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSidebar) => {
+                if self.zen.active {
+                    self.toggle_zen_mode(outcome);
+                    return;
+                }
                 self.sidebar_collapsed = !self.sidebar_collapsed;
                 self.sidebar_collapsed_manual = true;
                 self.reveal_navigation_workspace = true;
@@ -18,6 +22,18 @@ impl ClientShellState {
                 outcome.repaint = true;
                 outcome.resize = true;
                 self.persist_chrome_preferences(outcome);
+            }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleZenMode) => {
+                self.toggle_zen_mode(outcome);
+            }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ZenAckNext) => {
+                self.zen_ack_and_next(outcome);
+            }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ZenSkip) => {
+                self.zen_skip_current(outcome);
+            }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ZenToggleDispatch) => {
+                self.zen_toggle_dispatch(outcome);
             }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()

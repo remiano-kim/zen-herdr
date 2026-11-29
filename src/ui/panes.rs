@@ -559,6 +559,20 @@ struct LineCell {
     right: bool,
 }
 
+fn pane_attention_border_color(
+    app: &AppState,
+    ws: &crate::workspace::Workspace,
+    pane_id: PaneId,
+) -> Option<Color> {
+    let pane = ws.pane_state(pane_id)?;
+    let terminal = app.terminals.get(&pane.attached_terminal_id)?;
+    match terminal.state {
+        crate::detect::AgentState::Blocked => Some(app.palette.red),
+        crate::detect::AgentState::Idle if !pane.seen => Some(app.palette.teal),
+        _ => None,
+    }
+}
+
 fn render_pane_borders(
     app: &AppState,
     ws: &crate::workspace::Workspace,
@@ -575,6 +589,11 @@ fn render_pane_borders(
         add_pane_border_cells(&mut cells, info);
     }
     add_split_border_cells(app.pane_gaps, split_borders, &mut cells);
+
+    let attention_colors = pane_infos
+        .iter()
+        .map(|info| pane_attention_border_color(app, ws, info.id))
+        .collect::<Vec<_>>();
 
     let buf = frame.buffer_mut();
     let area = buf.area;
@@ -598,7 +617,18 @@ fn render_pane_borders(
         let color = if focused {
             app.palette.accent
         } else {
-            app.palette.overlay0
+            let mut touch_color = None;
+            for (idx, info) in pane_infos.iter().enumerate() {
+                if let Some(c) = attention_colors[idx] {
+                    if line_touches_pane(x, y, info, app.pane_gaps) {
+                        touch_color = Some(c);
+                        if c == app.palette.red {
+                            break;
+                        }
+                    }
+                }
+            }
+            touch_color.unwrap_or(app.palette.overlay0)
         };
         cell.set_style(Style::default().fg(color));
     }
@@ -740,14 +770,45 @@ fn render_pane_border_titles(
         if !info.borders.contains(Borders::TOP) || info.rect.width <= 4 {
             continue;
         }
-        let Some(title) = ws
-            .pane_state(info.id)
-            .and_then(|pane| app.terminals.get(&pane.attached_terminal_id))
-            .and_then(|terminal| terminal.border_label(app.show_agent_labels_on_pane_borders))
-            .and_then(|label| pane_border_title(&label, info.rect.width, info.is_focused))
-        else {
+        let Some(pane) = ws.pane_state(info.id) else {
             continue;
         };
+        let Some(terminal) = app.terminals.get(&pane.attached_terminal_id) else {
+            continue;
+        };
+        let is_attention = matches!(terminal.state, crate::detect::AgentState::Blocked)
+            || (!pane.seen && matches!(terminal.state, crate::detect::AgentState::Idle));
+        let raw_label =
+            terminal.border_label(app.show_agent_labels_on_pane_borders || is_attention);
+        let status_badge = match terminal.state {
+            crate::detect::AgentState::Blocked => Some((
+                " × BLOCKED ",
+                Style::default()
+                    .fg(app.palette.fill_foreground())
+                    .bg(app.palette.red)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            crate::detect::AgentState::Idle if !pane.seen => Some((
+                " ✓ DONE ",
+                Style::default()
+                    .fg(app.palette.fill_foreground())
+                    .bg(app.palette.teal)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            crate::detect::AgentState::Working if raw_label.is_some() => Some((
+                " ◐ working ",
+                Style::default()
+                    .fg(app.palette.yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            crate::detect::AgentState::Idle if raw_label.is_some() => {
+                Some((" ○ ", Style::default().fg(app.palette.green)))
+            }
+            _ => None,
+        };
+        if raw_label.is_none() && status_badge.is_none() {
+            continue;
+        }
         let y = info.rect.y;
         if y < area.y || y >= area.y.saturating_add(area.height) {
             continue;
@@ -762,22 +823,31 @@ fn render_pane_border_titles(
         if start_x >= end_x {
             continue;
         }
-        let color = if info.is_focused {
-            app.palette.accent
-        } else {
-            app.palette.overlay0
-        };
-        let mut style = Style::default().fg(color);
-        if info.is_focused {
-            style = style.add_modifier(Modifier::BOLD);
+        let mut cur_x = start_x;
+        if let Some((badge_text, badge_style)) = status_badge {
+            let max_w = end_x.saturating_sub(cur_x) as usize;
+            let (next_x, _) = buf.set_stringn(cur_x, y, badge_text, max_w, badge_style);
+            cur_x = next_x;
         }
-        buf.set_stringn(
-            start_x,
-            y,
-            title,
-            end_x.saturating_sub(start_x) as usize,
-            style,
-        );
+        if let Some(label) = raw_label {
+            let remaining_cols = end_x.saturating_sub(cur_x);
+            if let Some(title) =
+                pane_border_title(&label, remaining_cols.saturating_add(2), info.is_focused)
+            {
+                let color = if info.is_focused {
+                    app.palette.accent
+                } else if is_attention {
+                    app.palette.text
+                } else {
+                    app.palette.overlay0
+                };
+                let mut style = Style::default().fg(color);
+                if info.is_focused || is_attention {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                buf.set_stringn(cur_x, y, title, end_x.saturating_sub(cur_x) as usize, style);
+            }
+        }
     }
 }
 
@@ -1303,6 +1373,63 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(1, 1)].style().fg, Some(app.palette.accent));
         assert_eq!(buffer[(2, 1)].style().fg, Some(app.palette.overlay0));
+    }
+
+    #[test]
+    fn unfocused_blocked_and_done_panes_render_status_border_badges_and_colors() {
+        let mut app = AppState::test_new();
+        app.pane_gaps = true;
+        app.view.terminal_area = Rect::new(0, 0, 50, 4);
+        let mut ws = Workspace::test_new("test");
+        let left_id = ws.tabs[0].root_pane;
+        let right_id = ws.test_split(ratatui::layout::Direction::Horizontal);
+        ws.tabs[0].layout.focus_pane(left_id);
+
+        app.view.pane_infos = vec![
+            PaneInfo {
+                id: left_id,
+                rect: Rect::new(0, 0, 24, 4),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::ALL,
+                is_focused: false,
+            },
+            PaneInfo {
+                id: right_id,
+                rect: Rect::new(25, 0, 25, 4),
+                inner_rect: Rect::default(),
+                scrollbar_rect: None,
+                borders: Borders::ALL,
+                is_focused: false,
+            },
+        ];
+
+        let left_tid = ws.tabs[0].panes[&left_id].attached_terminal_id.clone();
+        let mut left_term = TerminalState::new(left_tid.clone(), "/tmp".into());
+        left_term.detected_agent = Some(crate::detect::Agent::Claude);
+        left_term.state = crate::detect::AgentState::Blocked;
+        app.terminals.insert(left_tid, left_term);
+
+        ws.tabs[0].panes.get_mut(&right_id).unwrap().seen = false;
+        let right_tid = ws.tabs[0].panes[&right_id].attached_terminal_id.clone();
+        let mut right_term = TerminalState::new(right_tid.clone(), "/tmp".into());
+        right_term.detected_agent = Some(crate::detect::Agent::Gemini);
+        right_term.state = crate::detect::AgentState::Idle;
+        app.terminals.insert(right_tid, right_term);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 4)).unwrap();
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, &[], frame))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        // Left border uses red for Blocked, right border uses teal for unseen Done
+        assert_eq!(buffer[(0, 1)].style().fg, Some(app.palette.red));
+        assert_eq!(buffer[(25, 1)].style().fg, Some(app.palette.teal));
+        let top_line: String = (0..50).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(top_line.contains("× BLOCKED"), "top_line: {top_line}");
+        assert!(top_line.contains("✓ DONE"), "top_line: {top_line}");
     }
 
     #[tokio::test]

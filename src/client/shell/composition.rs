@@ -159,6 +159,10 @@ impl ClientShellState {
             self.reveal_mobile_workspace = true;
         }
         self.last_composed_size = Some((cols, rows));
+        if self.zen.active {
+            let mut sync_outcome = ClientShellInput::default();
+            self.reconcile_zen_state(&mut sync_outcome);
+        }
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
             && self
                 .navigate_workspace_id
@@ -205,109 +209,119 @@ impl ClientShellState {
             _ => (None, None),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
-        self.hits = render::render_shell(
-            &mut buffer,
-            layout,
-            snapshot,
-            &self.config,
-            render::ShellRenderState {
-                machine_diagnostics: &self.machine_diagnostics,
-                endpoints: &self.endpoints,
-                active_endpoint_id: &self.active_endpoint_id,
-                collapsed_endpoints: &self.collapsed_endpoints,
-                collapsed_groups: &self.collapsed_groups,
-                remote_collapsed_groups: &self.remote_collapsed_groups,
-                workspace_scroll: &mut self.workspace_scroll,
-                agent_scroll: &mut self.agent_scroll,
-                tab_scroll: &mut self.tab_scroll,
-                reveal_focused_workspace: &mut self.reveal_focused_workspace,
-                reveal_focused_tab: &mut self.reveal_focused_tab,
-                sidebar_collapsed: self.sidebar_collapsed,
-                sidebar_section_split: self.sidebar_section_split,
-                tab_drag_insert_index,
-                selected_workspace_id: self
-                    .navigate_workspace_id
-                    .as_ref()
-                    .filter(|_| valid_navigation_target)
-                    .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
-                reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-                dragged_workspace_id,
-                workspace_drop_indicator_row,
-            },
-        );
-        self.hits.panes = surface
-            .panes
-            .iter()
-            .map(|pane| PaneHit {
-                rect: Rect::new(
-                    layout.pane_surface.x.saturating_add(pane.rect.x),
-                    layout.pane_surface.y.saturating_add(pane.rect.y),
-                    pane.rect.width,
-                    pane.rect.height,
-                ),
-                inner_rect: Rect::new(
-                    layout.pane_surface.x.saturating_add(pane.inner_rect.x),
-                    layout.pane_surface.y.saturating_add(pane.inner_rect.y),
-                    pane.inner_rect.width,
-                    pane.inner_rect.height,
-                ),
-                scrollbar_rect: pane.scrollbar_rect.map(|rect| {
-                    Rect::new(
-                        layout.pane_surface.x.saturating_add(rect.x),
-                        layout.pane_surface.y.saturating_add(rect.y),
-                        rect.width,
-                        rect.height,
-                    )
-                }),
-                scroll: pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
-                    offset_from_bottom: usize::try_from(metrics.offset_from_bottom)
-                        .unwrap_or(usize::MAX),
-                    max_offset_from_bottom: usize::try_from(metrics.max_offset_from_bottom)
-                        .unwrap_or(usize::MAX),
-                    viewport_rows: usize::try_from(metrics.viewport_rows).unwrap_or(usize::MAX),
-                }),
-                pane_id: pane.pane_id.clone(),
-                popup: false,
-                mouse_reporting: pane.mouse_reporting,
-                sgr_pixel_mouse: pane.sgr_pixel_mouse,
-                pixel_width: pane.pixel_width,
-                pixel_height: pane.pixel_height,
-            })
-            .collect();
-        let topology_signature = pane_surface_topology_signature(surface);
-        self.hits.pane_splits = surface
-            .splits
-            .iter()
-            .map(|split| PaneSplitHit {
-                direction: split.direction,
-                pos: match split.direction {
-                    crate::protocol::PaneSurfaceSplitDirection::Horizontal => {
-                        layout.pane_surface.x.saturating_add(split.pos)
-                    }
-                    crate::protocol::PaneSurfaceSplitDirection::Vertical => {
-                        layout.pane_surface.y.saturating_add(split.pos)
-                    }
+        let show_terminal_surface = self.zen_shows_terminal_surface();
+        if self.zen.active {
+            let mut hits = ShellHitMap::default();
+            self.render_zen_chrome(&mut buffer, layout, &mut hits);
+            self.hits = hits;
+        } else {
+            self.hits = render::render_shell(
+                &mut buffer,
+                layout,
+                snapshot,
+                &self.config,
+                render::ShellRenderState {
+                    machine_diagnostics: &self.machine_diagnostics,
+                    endpoints: &self.endpoints,
+                    active_endpoint_id: &self.active_endpoint_id,
+                    collapsed_endpoints: &self.collapsed_endpoints,
+                    collapsed_groups: &self.collapsed_groups,
+                    remote_collapsed_groups: &self.remote_collapsed_groups,
+                    workspace_scroll: &mut self.workspace_scroll,
+                    agent_scroll: &mut self.agent_scroll,
+                    tab_scroll: &mut self.tab_scroll,
+                    reveal_focused_workspace: &mut self.reveal_focused_workspace,
+                    reveal_focused_tab: &mut self.reveal_focused_tab,
+                    sidebar_collapsed: self.sidebar_collapsed,
+                    sidebar_section_split: self.sidebar_section_split,
+                    tab_drag_insert_index,
+                    selected_workspace_id: self
+                        .navigate_workspace_id
+                        .as_ref()
+                        .filter(|_| valid_navigation_target)
+                        .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
+                    reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
+                    dragged_workspace_id,
+                    workspace_drop_indicator_row,
                 },
-                area: Rect::new(
-                    layout.pane_surface.x.saturating_add(split.area.x),
-                    layout.pane_surface.y.saturating_add(split.area.y),
-                    split.area.width,
-                    split.area.height,
-                ),
-                hit_rect: Rect::new(
-                    layout.pane_surface.x.saturating_add(split.hit_rect.x),
-                    layout.pane_surface.y.saturating_add(split.hit_rect.y),
-                    split.hit_rect.width,
-                    split.hit_rect.height,
-                ),
-                path: split.path.clone(),
-                topology_signature,
-            })
-            .collect();
+            );
+        }
+        if show_terminal_surface {
+            self.hits.panes = surface
+                .panes
+                .iter()
+                .map(|pane| PaneHit {
+                    rect: Rect::new(
+                        layout.pane_surface.x.saturating_add(pane.rect.x),
+                        layout.pane_surface.y.saturating_add(pane.rect.y),
+                        pane.rect.width,
+                        pane.rect.height,
+                    ),
+                    inner_rect: Rect::new(
+                        layout.pane_surface.x.saturating_add(pane.inner_rect.x),
+                        layout.pane_surface.y.saturating_add(pane.inner_rect.y),
+                        pane.inner_rect.width,
+                        pane.inner_rect.height,
+                    ),
+                    scrollbar_rect: pane.scrollbar_rect.map(|rect| {
+                        Rect::new(
+                            layout.pane_surface.x.saturating_add(rect.x),
+                            layout.pane_surface.y.saturating_add(rect.y),
+                            rect.width,
+                            rect.height,
+                        )
+                    }),
+                    scroll: pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
+                        offset_from_bottom: usize::try_from(metrics.offset_from_bottom)
+                            .unwrap_or(usize::MAX),
+                        max_offset_from_bottom: usize::try_from(metrics.max_offset_from_bottom)
+                            .unwrap_or(usize::MAX),
+                        viewport_rows: usize::try_from(metrics.viewport_rows).unwrap_or(usize::MAX),
+                    }),
+                    pane_id: pane.pane_id.clone(),
+                    popup: false,
+                    mouse_reporting: pane.mouse_reporting,
+                    sgr_pixel_mouse: pane.sgr_pixel_mouse,
+                    pixel_width: pane.pixel_width,
+                    pixel_height: pane.pixel_height,
+                })
+                .collect();
+            let topology_signature = pane_surface_topology_signature(surface);
+            self.hits.pane_splits = surface
+                .splits
+                .iter()
+                .map(|split| PaneSplitHit {
+                    direction: split.direction,
+                    pos: match split.direction {
+                        crate::protocol::PaneSurfaceSplitDirection::Horizontal => {
+                            layout.pane_surface.x.saturating_add(split.pos)
+                        }
+                        crate::protocol::PaneSurfaceSplitDirection::Vertical => {
+                            layout.pane_surface.y.saturating_add(split.pos)
+                        }
+                    },
+                    area: Rect::new(
+                        layout.pane_surface.x.saturating_add(split.area.x),
+                        layout.pane_surface.y.saturating_add(split.area.y),
+                        split.area.width,
+                        split.area.height,
+                    ),
+                    hit_rect: Rect::new(
+                        layout.pane_surface.x.saturating_add(split.hit_rect.x),
+                        layout.pane_surface.y.saturating_add(split.hit_rect.y),
+                        split.hit_rect.width,
+                        split.hit_rect.height,
+                    ),
+                    path: split.path.clone(),
+                    topology_signature,
+                })
+                .collect();
+        }
         if !self.config.mouse_capture {
             self.hits.pane_splits.clear();
         }
-        let mode_bar_area = if layout.mobile_header.is_empty()
+        let is_mobile = !self.zen.active && !layout.mobile_header.is_empty();
+        let mode_bar_area = if !is_mobile
             && self.config.tab_bar_position == TabBarPositionConfig::Bottom
             && !layout.tab_bar.is_empty()
         {
@@ -315,9 +329,8 @@ impl ClientShellState {
         } else {
             layout.pane_surface
         };
-        let mobile_navigate_panel = !layout.mobile_header.is_empty()
-            && self.mode == ClientShellMode::Navigate
-            && self.endpoint_error.is_none();
+        let mobile_navigate_panel =
+            is_mobile && self.mode == ClientShellMode::Navigate && self.endpoint_error.is_none();
         let mode_bar = if mobile_navigate_panel || self.overlay.is_some() {
             None
         } else {
@@ -343,7 +356,9 @@ impl ClientShellState {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
-        blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        if show_terminal_surface {
+            blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
@@ -594,10 +609,7 @@ impl ClientShellState {
                 });
             }
         }
-        if !layout.mobile_header.is_empty()
-            && self.mode == ClientShellMode::Navigate
-            && self.overlay.is_none()
-        {
+        if is_mobile && self.mode == ClientShellMode::Navigate && self.overlay.is_none() {
             let mut composed = frame.to_ratatui_buffer()?;
             occlusion.cover(composed.area);
             super::mobile::render_mobile_switcher(
