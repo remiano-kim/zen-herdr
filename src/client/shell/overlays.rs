@@ -218,6 +218,15 @@ pub(crate) fn render_context_menu(
     })
 }
 
+pub(in crate::client::shell) fn zen_stage_panel(
+    b: &mut Buffer,
+    a: Rect,
+    c: ratatui::style::Color,
+    bg: ratatui::style::Color,
+) -> Option<Rect> {
+    panel(b, a, c, bg)
+}
+
 fn panel(
     b: &mut Buffer,
     a: Rect,

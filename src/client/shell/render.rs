@@ -1,7 +1,7 @@
 use super::*;
 
 #[path = "../shell/overlays.rs"]
-mod overlays;
+pub(in crate::client::shell) mod overlays;
 #[path = "../shell/sidebar.rs"]
 pub(in crate::client::shell) mod sidebar;
 #[path = "../shell/tabs.rs"]
@@ -334,6 +334,7 @@ pub(super) fn render_shell(
         hits.endpoint_agents.clear();
         hits.tab_scroll_left = Rect::default();
         hits.tab_scroll_right = Rect::default();
+        hits.zen_status_capsule = Rect::default();
         hits.new_tab = Rect::default();
         hits.pane_splits.clear();
     }

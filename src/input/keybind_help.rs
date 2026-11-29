@@ -89,6 +89,16 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.open_notification_target),
                     "open notification target",
                 ),
+                entry(binding_label(&keybinds.toggle_zen), "toggle zen mode"),
+                entry(
+                    binding_label(&keybinds.zen_ack_next),
+                    "zen approve / clear & next",
+                ),
+                entry(binding_label(&keybinds.zen_skip), "zen skip to next card"),
+                entry(
+                    binding_label(&keybinds.zen_toggle_dispatch),
+                    "zen inbox / dispatch",
+                ),
             ],
         ),
         (

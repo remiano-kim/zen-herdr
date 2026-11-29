@@ -153,6 +153,31 @@ impl EndpointAgentPresentation {
         changed
     }
 
+    pub(super) fn acknowledge_pane(
+        &mut self,
+        snapshot: &mut ClientShellSnapshot,
+        pane_id: &str,
+    ) -> bool {
+        let Some(seq) = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+            .map(|agent| agent.state_change_seq)
+        else {
+            return false;
+        };
+        let acknowledged = self.acknowledged.entry(pane_id.to_owned()).or_default();
+        if *acknowledged >= seq {
+            return false;
+        }
+        *acknowledged = seq;
+        for agent in &mut snapshot.agents {
+            agent.agent_status = self.projected_status(agent);
+        }
+        project_aggregate_status(snapshot);
+        true
+    }
+
     pub(super) fn seen(&self, agent: &ClientShellAgent) -> bool {
         self.completed.get(&agent.pane_id).is_none_or(|completion| {
             self.acknowledged

@@ -754,9 +754,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
             row,
             (
                 status_icon(status, indicators),
-                Style::default().fg(status_color(status, palette)),
+                status_icon_style(status, indicators, palette),
             ),
-            Style::default().fg(status_color(status, palette)),
+            status_text_style(status, indicators, palette),
             workspace_style,
             secondary_style,
             Style::default().fg(palette.overlay1),
@@ -779,9 +779,14 @@ pub(in crate::client::shell) fn render_workspace_rows(
         None
     };
     if let Some(background) = background {
+        let preserve_pills = indicators == crate::config::StatusIndicatorStyle::Pills;
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
-                buffer[(x, y)].set_bg(background);
+                if !preserve_pills
+                    || (buffer[(x, y)].bg != palette.red && buffer[(x, y)].bg != palette.teal)
+                {
+                    buffer[(x, y)].set_bg(background);
+                }
             }
         }
     }

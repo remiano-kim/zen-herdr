@@ -36,6 +36,7 @@ mod surface_patch;
 mod text_editor;
 mod word_selection;
 mod worktrees;
+mod zen;
 use text_editor::TextEditor;
 use word_selection::ClientWordSelection;
 
@@ -188,12 +189,48 @@ fn status_icon(
         ) => "●",
         (StatusIndicatorStyle::Dots, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Dots, AgentStatus::Unknown) => "·",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Blocked) => "×",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Working) => "◐",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Done) => "✓",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Idle) => "○",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Unknown) => "·",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Pills, AgentStatus::Blocked) => "×",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Pills, AgentStatus::Working) => "◐",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Pills, AgentStatus::Done) => "✓",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Pills, AgentStatus::Idle) => "○",
+        (StatusIndicatorStyle::Symbols | StatusIndicatorStyle::Pills, AgentStatus::Unknown) => "·",
     }
+}
+
+fn status_icon_style(
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    palette: &Palette,
+) -> Style {
+    use crate::api::schema::AgentStatus;
+    use crate::config::StatusIndicatorStyle;
+    if indicators == StatusIndicatorStyle::Pills {
+        match status {
+            AgentStatus::Blocked => Style::default()
+                .fg(palette.fill_foreground())
+                .bg(palette.red)
+                .add_modifier(Modifier::BOLD),
+            AgentStatus::Done => Style::default()
+                .fg(palette.fill_foreground())
+                .bg(palette.teal)
+                .add_modifier(Modifier::BOLD),
+            AgentStatus::Working => Style::default()
+                .fg(palette.yellow)
+                .add_modifier(Modifier::BOLD),
+            AgentStatus::Idle => Style::default().fg(palette.green),
+            AgentStatus::Unknown => Style::default().fg(palette.overlay0),
+        }
+    } else {
+        Style::default().fg(status_color(status, palette))
+    }
+}
+
+fn status_text_style(
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    palette: &Palette,
+) -> Style {
+    status_icon_style(status, indicators, palette)
 }
 
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {
